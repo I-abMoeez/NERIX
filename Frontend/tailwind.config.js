@@ -11,7 +11,6 @@ export default {
         ink: '#080b14',
         panel: '#101522',
         line: '#222a3b',
-        violet: '#8b5cf6',
         mint: '#42e8b4',
       },
       boxShadow: {

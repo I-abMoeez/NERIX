@@ -1,4 +1,4 @@
-# AI Video Studio — Frontend
+# NERIX — Frontend
 
 A responsive React frontend concept for one AI platform with two main tools:
 - **AI Noise Remover** — interface for cleaning audio in videos.
