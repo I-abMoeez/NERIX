@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.py[cod]
+.pytest_cache/
+.env
+.pytest_cache/
+temp_uploads/
+generated_shorts/
+# uploaded videos are never committed
+storage/
+
+

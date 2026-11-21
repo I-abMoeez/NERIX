@@ -1,0 +1,12 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30
+pydantic-settings>=2.4
+python-multipart>=0.0.9   # needed by FastAPI to receive file uploads
+
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+SQLAlchemy>=2.0.30,<3.0.0
+psycopg[binary]>=3.2.0
+redis>=5.0.0
+rq>=2.0.0
+pydantic>=2.7.0
