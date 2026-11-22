@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.vite/
+backend/.venv/
+backend/__pycache__/
+backend/**/*.py[cod]
+backend/storage/
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/outputs/*
+!backend/outputs/.gitkeep
+!backend/outputs/*/
+backend/outputs/*/*
+!backend/outputs/*/.gitkeep
+*.db
+.env

@@ -8,9 +8,13 @@ Unclear or unrecognized speech is kept and flagged, not dropped.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+import numpy as np
 
 from .video_processor import (
     OUTPUT_DIR,
@@ -60,6 +64,32 @@ def _get_model(model_size: str = "base"):
     _model = WhisperModel(model_size, device="cpu", compute_type="int8")
     _model_name = model_size
     return _model
+
+
+def _decode_audio(audio_path: Path) -> np.ndarray:
+    try:
+        completed = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-v", "error", "-i", str(audio_path),
+                "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
+                "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=int(os.getenv("NERIX_PROCESS_TIMEOUT_SECONDS", "900")),
+        )
+    except FileNotFoundError as e:
+        raise VideoProcessingError("FFmpeg is not installed or not in PATH.") from e
+    except subprocess.TimeoutExpired as e:
+        raise VideoProcessingError("Audio decoding timed out.") from e
+
+    if completed.returncode != 0:
+        details = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise VideoProcessingError("Could not decode audio for transcription.", details=details)
+    audio = np.frombuffer(completed.stdout, dtype="<f4")
+    if audio.size == 0:
+        raise VideoProcessingError("The uploaded video has no decodable audio.")
+    return audio
 
 
 def _normalize_language(language: Optional[str]) -> Optional[str]:
@@ -131,10 +161,11 @@ def transcribe_audio(
         raise VideoProcessingError(f"Audio file not found: {audio_path}")
 
     requested = _normalize_language(language)
+    audio = _decode_audio(audio_path)
     model = _get_model(model_size)
 
     segments_iter, info = model.transcribe(
-        str(audio_path),
+        audio,
         language=requested,
         task="transcribe",
         vad_filter=True,

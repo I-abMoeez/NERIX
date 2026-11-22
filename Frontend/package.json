@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:backend": "cd ../backend && python3 -m pytest -q test_main.py tests"
   },
   "dependencies": {
     "framer-motion": "^12.23.12",

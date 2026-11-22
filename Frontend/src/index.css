@@ -12,6 +12,14 @@ button { -webkit-tap-highlight-color: transparent; }
 * { scrollbar-width: thin; scrollbar-color: #333b52 transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #333b52; border-radius: 20px; }
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
 @layer components {
   .surface { @apply border border-white/[0.075] bg-white/[0.035] backdrop-blur-xl; }
   .muted { @apply text-slate-400; }
