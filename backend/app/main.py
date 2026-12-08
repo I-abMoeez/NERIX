@@ -1,8 +1,3 @@
-"""Application entry point.
-
-Run from the backend/ folder with:   uvicorn app.main:app --reload
-Then open:                           http://localhost:8000/docs
-"""
 import shutil
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
