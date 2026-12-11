@@ -1,19 +1,18 @@
 import asyncio
 import json
 import math
-import mimetypes
 import os
 import shutil
 import subprocess
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -69,6 +68,10 @@ class ProcessRequest(BaseModel):
 
 class TranscriptionRequest(BaseModel):
     language: Literal["auto", "en", "ur", "hi"] = "auto"
+
+
+class UrlBody(BaseModel):
+    url: str = Field(min_length=12, max_length=500)
 
 
 def check_rate_limit(request: Request) -> None:
@@ -188,6 +191,42 @@ def probe_duration(path: Path) -> float:
     if duration <= 0:
         raise RuntimeError("The media file has no readable duration.")
     return duration
+
+
+def youtube_host(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    return host in {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"} or host.endswith(".youtube.com")
+
+
+def download_youtube(url: str, destination: Path) -> None:
+    """Download one YouTube video to destination. Raises FileNotFoundError or RuntimeError."""
+    completed = subprocess.run(
+        [
+            "yt-dlp",
+            "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+            "--merge-output-format", "mp4",
+            "--no-playlist",
+            "--no-warnings",
+            "-o", str(destination),
+            url,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=300,
+    )
+    if completed.returncode != 0:
+        message = (completed.stderr or completed.stdout or "yt-dlp failed.").strip()
+        raise RuntimeError(message[-800:])
+    if not destination.is_file():
+        produced = sorted(destination.parent.glob("source.*"))
+        if not produced:
+            raise RuntimeError("yt-dlp finished without a video file.")
+        produced[0].replace(destination)
+    if destination.stat().st_size > MAX_UPLOAD_BYTES:
+        raise RuntimeError(f"That video is larger than the {MAX_UPLOAD_BYTES // 1024 // 1024} MB limit.")
+    if destination.stat().st_size == 0:
+        raise RuntimeError("The downloaded file is empty.")
 
 
 def load_whisper_model():
@@ -476,6 +515,31 @@ def start_cleanup() -> None:
     threading.Thread(target=cleanup_loop, name="nerix-cleanup", daemon=True).start()
 
 
+def store_uploaded_job(job_id: str, destination: Path, metadata: dict, assets: dict) -> dict:
+    now = time.time()
+    with jobs_lock:
+        jobs[job_id] = {
+            "status": "uploaded",
+            "mode": None,
+            "source": str(destination),
+            "output": None,
+            "error": None,
+            "language": "Auto detect",
+            "subtitle_language": "English",
+            "aspect_ratio": "9:16",
+            "metadata": metadata,
+            "transcription_status": "not_started",
+            "transcription_requested_language": None,
+            "transcription_language": None,
+            "transcription_error": None,
+            "transcript": None,
+            **assets,
+            "created_at": now,
+            "updated_at": now,
+        }
+    return public_job(job_id)
+
+
 @app.post("/api/videos/upload")
 @app.post("/api/uploads", include_in_schema=False)
 async def upload(request: Request, file: UploadFile = File(...)):
@@ -511,38 +575,48 @@ async def upload(request: Request, file: UploadFile = File(...)):
 
     try:
         metadata = await asyncio.to_thread(validate_media, destination)
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=415, detail=str(exc)) from exc
-
-    try:
         assets = await asyncio.to_thread(prepare_media_assets, destination, job_dir, metadata)
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=f"Could not prepare uploaded media: {exc}") from exc
+        status = 500 if isinstance(exc, OSError) else 415
+        detail = str(exc) if status == 415 else f"Could not prepare uploaded media: {exc}"
+        raise HTTPException(status_code=status, detail=detail) from exc
 
-    now = time.time()
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "uploaded",
-            "mode": None,
-            "source": str(destination),
-            "output": None,
-            "error": None,
-            "language": "Auto detect",
-            "subtitle_language": "English",
-            "aspect_ratio": "9:16",
-            "metadata": metadata,
-            "transcription_status": "not_started",
-            "transcription_requested_language": None,
-            "transcription_language": None,
-            "transcription_error": None,
-            "transcript": None,
-            **assets,
-            "created_at": now,
-            "updated_at": now,
-        }
-    return public_job(job_id)
+    return store_uploaded_job(job_id, destination, metadata, assets)
+
+
+@app.post("/api/videos/from-url")
+async def import_from_url(request: Request, body: UrlBody):
+    """Download one public YouTube video into the same job pipeline as an upload."""
+    check_rate_limit(request)
+    url = body.url.strip()
+    if not url.startswith(("https://", "http://")):
+        raise HTTPException(status_code=400, detail="Enter a valid http or https video URL.")
+    if not youtube_host(url):
+        raise HTTPException(status_code=400, detail="Paste a YouTube link (youtube.com, youtu.be, or a Shorts link).")
+
+    job_id = str(uuid.uuid4())
+    job_dir = UPLOAD_DIR / job_id
+    job_dir.mkdir(parents=True)
+    destination = job_dir / "source.mp4"
+    try:
+        await asyncio.to_thread(download_youtube, url, destination)
+        metadata = await asyncio.to_thread(validate_media, destination)
+        assets = await asyncio.to_thread(prepare_media_assets, destination, job_dir, metadata)
+    except FileNotFoundError:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="yt-dlp is not installed. Run: pip install yt-dlp")
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=504, detail="The YouTube download took too long.")
+    except RuntimeError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=f"Could not import that video. {exc}") from exc
+    except OSError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Could not prepare the downloaded video: {exc}") from exc
+
+    return store_uploaded_job(job_id, destination, metadata, assets)
 
 
 @app.get("/api/videos/{video_id}")
