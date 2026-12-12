@@ -176,7 +176,7 @@ function ProjectSection({ projects, onViewAll }) {
   </section>
 }
 
-function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, notify }) {
+function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, importing, notify }) {
   const inputRef = useRef(null)
   const [mode, setMode] = useState('file')
   const [dragging, setDragging] = useState(false)
@@ -199,7 +199,7 @@ function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, 
         <div className="text-sm font-semibold text-slate-200">{fileName || 'Drag and drop your video here'}</div>
         <p className="mt-2 text-xs text-slate-500">{fileName ? 'Uploaded and ready to process' : 'or click to browse files'}</p>
         <div className="mt-4 flex flex-wrap justify-center gap-2"><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MP4</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MOV</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">WEBM</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MP3 / WAV</span></div>
-      </button> : <div className="flex min-h-[230px] flex-col justify-center rounded-2xl border border-white/[0.08] bg-black/10 p-5"><label className="mb-2 text-xs font-medium text-slate-300">Video URL</label><div className="flex flex-col gap-2 sm:flex-row"><input className="field" placeholder="Paste a supported video URL…" value={url} onChange={(e) => setUrl(e.target.value)}/><Button onClick={onUrlSubmit} className="shrink-0"><Link2 size={15}/> Use link</Button></div><p className="mt-3 text-[11px] leading-5 text-slate-500">Link import is a UI demonstration only. Real URL fetching requires a backend and must respect the source platform's terms and access rules.</p></div>}
+      </button> : <div className="flex min-h-[230px] flex-col justify-center rounded-2xl border border-white/[0.08] bg-black/10 p-5"><label className="mb-2 text-xs font-medium text-slate-300">Video URL</label><div className="flex flex-col gap-2 sm:flex-row"><input className="field" placeholder="Paste a YouTube link…" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') onUrlSubmit() }}/><Button onClick={onUrlSubmit} disabled={importing} className="shrink-0"><Link2 size={15}/> {importing ? 'Downloading…' : 'Use link'}</Button></div><p className="mt-3 text-[11px] leading-5 text-slate-500">Paste a public YouTube or Shorts link. The server downloads it with yt-dlp, then uses the same processing job as an upload.</p></div>}
     </div>
     <div className="surface rounded-2xl p-5 sm:p-6"><div className="mb-4 flex items-center gap-2"><ShieldCheck size={17} className="text-emerald-300"/><h3 className="text-sm font-semibold text-white">Source details</h3></div><div className="space-y-4"><div><div className="mb-1.5 text-[11px] text-slate-500">Supported media</div><div className="text-xs text-slate-300">Video and audio files</div></div><div className="h-px bg-white/[0.06]"/><div><div className="mb-1.5 text-[11px] text-slate-500">Spoken languages</div><div className="flex flex-wrap gap-2"><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">English</span><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">اردو · Urdu</span><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">हिन्दी · Hindi</span></div></div>    <div className="h-px bg-white/[0.06]"/><div className="rounded-xl border border-emerald-300/10 bg-emerald-300/[0.04] p-3"><div className="flex items-center gap-2 text-xs font-semibold text-emerald-200"><ShieldCheck size={14}/> Secure processing</div><p className="mt-1.5 text-[11px] leading-5 text-slate-500">Uploads are validated, size-limited, and automatically cleaned up after retention expires.</p></div></div></div>
   </div>
@@ -223,7 +223,7 @@ function ProcessingOptions({ setPage, notify, sourceName, jobId, jobStatus, down
   const start = async () => {
     if (running) return
     if (!jobId) {
-      notify('Upload a local media file before starting processing.')
+      notify('Add a video or YouTube link before starting processing.')
       return
     }
     setStarting(true)
@@ -371,7 +371,7 @@ function NoiseRemover({ notify, sourceName, jobId, jobStatus, downloadUrl, origi
   const [processed, setProcessed] = useState(false)
   const cleanAudio = async () => {
     if (!jobId) {
-      notify('Upload a local media file before cleaning audio.')
+      notify('Add a video or YouTube link before cleaning audio.')
       return
     }
     const started = await onStartProcessing('clean', {
@@ -401,7 +401,7 @@ function ShortsGenerator({ setPage, notify, sourceName, jobId, jobStatus, downlo
   const [generated, setGenerated] = useState(false)
   const generateClips = async () => {
     if (!jobId) {
-      notify('Upload a local media file before generating clips.')
+      notify('Add a video or YouTube link before generating clips.')
       return
     }
     const started = await onStartProcessing('shorts', {
@@ -502,6 +502,7 @@ function App() {
   const [showSearch, setShowSearch] = useState(false)
   const [fileName, setFileName] = useState('')
   const [url, setUrl] = useState('')
+  const [importing, setImporting] = useState(false)
   const [activeJobId, setActiveJobId] = useState('')
   const [activeJobStatus, setActiveJobStatus] = useState('')
   const [activeJobDownloadUrl, setActiveJobDownloadUrl] = useState('')
@@ -578,7 +579,7 @@ function App() {
   }, [activeJobId, activeJobName])
   const startProcessing = useCallback(async (mode, options = {}) => {
     if (!activeJobId) {
-      notify('Upload a local media file before starting processing.')
+      notify('Add a video or YouTube link before starting processing.')
       return false
     }
     setActiveJobStatus('queued')
@@ -611,6 +612,23 @@ function App() {
     }
   }, [activeJobId, notify])
   const go = (next) => { setPage(next); setMobileOpen(false) }
+  const clearSource = () => {
+    setActiveJobId('')
+    setActiveJobStatus('')
+    setActiveJobDownloadUrl('')
+    setActiveAudioUrl('')
+    setActiveCleanedAudioUrl('')
+    setActiveJobName('')
+  }
+  const acceptSource = (body, projectName, type) => {
+    setActiveJobId(body.id)
+    setActiveJobStatus(body.status || 'uploaded')
+    setActiveJobDownloadUrl('')
+    setActiveAudioUrl(body.audio_url || '')
+    setActiveCleanedAudioUrl('')
+    setActiveJobName(projectName)
+    setProjects(old => [{ title: projectName, type, duration: 'Unknown', date: 'Just now', status: 'Processing', color: 'from-violet-600/70 to-indigo-500/20', initials: 'NEW' }, ...old.filter(p => p.title !== projectName)])
+  }
   const handleFile = async (selected) => {
     setFileName(selected.name)
     notify('Uploading source file…')
@@ -620,42 +638,54 @@ function App() {
       const response = await fetch('/api/videos/upload', { method: 'POST', body: form })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.detail || 'Upload failed.')
-      setActiveJobId(body.id)
-      setActiveJobStatus(body.status || 'uploaded')
-      setActiveJobDownloadUrl('')
-      setActiveAudioUrl(body.audio_url || '')
-      setActiveCleanedAudioUrl('')
-      const projectName = selected.name.replace(/\.[^/.]+$/, '')
-      setActiveJobName(projectName)
-      setProjects(old => [{ title: projectName, type: 'New upload', duration: 'Unknown', date: 'Just now', status: 'Processing', color: 'from-violet-600/70 to-indigo-500/20', initials: 'NEW' }, ...old.filter(p => p.title !== projectName)])
+      acceptSource(body, selected.name.replace(/\.[^/.]+$/, ''), 'New upload')
       notify('Upload complete. Choose processing options.')
     } catch (error) {
-      setActiveJobId('')
-      setActiveJobStatus('')
-      setActiveJobDownloadUrl('')
-      setActiveAudioUrl('')
-      setActiveCleanedAudioUrl('')
-      setActiveJobName('')
+      clearSource()
       notify(error.message)
     }
   }
-  const handleUrl = () => {
+  const handleUrl = async () => {
+    if (importing) return
     const value = url.trim()
     if (!value) { notify('Paste a video URL first.'); return }
+    let parsed
     try {
-      const parsed = new URL(value)
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Unsupported protocol')
+      parsed = new URL(value)
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('bad')
     } catch {
       notify('Enter a valid http or https video URL.')
       return
     }
+    const host = parsed.hostname.replace(/^www\./, '')
+    if (!['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'].includes(host) && !host.endsWith('.youtube.com')) {
+      notify('Paste a YouTube link (youtube.com, youtu.be, or a Shorts link).')
+      return
+    }
     setFileName(value)
-    notify('URL importing is not available yet. Upload a local media file instead.')
+    setImporting(true)
+    notify('Downloading from YouTube…')
+    try {
+      const response = await fetch('/api/videos/from-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: value }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(body.detail || 'Could not import that link.')
+      acceptSource(body, 'YouTube import', 'YouTube link')
+      notify('Link imported. Choose processing options.')
+    } catch (error) {
+      clearSource()
+      notify(error.message)
+    } finally {
+      setImporting(false)
+    }
   }
   const filteredNav = navItems.filter(n => n.label.toLowerCase().includes(search.toLowerCase()))
   const renderPage = () => {
     if (page === 'Dashboard') return <Dashboard setPage={go} projects={projects} notify={notify}/>
-    if (page === 'Upload Video') return <><SectionHeading eyebrow="START CREATING" title="Upload video or paste a link" description="Choose a source to begin your AI video workflow."/><UploadPanel onFile={handleFile} fileName={fileName} setFileName={setFileName} url={url} setUrl={setUrl} onUrlSubmit={handleUrl} notify={notify}/><div className="mt-5 flex justify-end"><Button onClick={() => go('Processing Options')}><Sparkles size={15}/> Continue to processing <ChevronRight size={15}/></Button></div></>
+    if (page === 'Upload Video') return <><SectionHeading eyebrow="START CREATING" title="Upload video or paste a link" description="Choose a source to begin your AI video workflow."/><UploadPanel onFile={handleFile} fileName={fileName} setFileName={setFileName} url={url} setUrl={setUrl} onUrlSubmit={handleUrl} importing={importing} notify={notify}/><div className="mt-5 flex justify-end"><Button onClick={() => go('Processing Options')}><Sparkles size={15}/> Continue to processing <ChevronRight size={15}/></Button></div></>
     if (page === 'Processing Options') return <><SectionHeading eyebrow="AI WORKFLOW" title="Processing options" description="Choose how you want to transform this video."/><ProcessingOptions setPage={go} notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} onStartProcessing={startProcessing}/></>
     if (page === 'Noise Remover') return <NoiseRemover notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} originalAudioUrl={activeAudioUrl} cleanedAudioUrl={activeCleanedAudioUrl} onStartProcessing={startProcessing}/>
     if (page === 'AI Shorts Generator') return <ShortsGenerator setPage={go} notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} onStartProcessing={startProcessing}/>
