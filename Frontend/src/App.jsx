@@ -176,7 +176,7 @@ function ProjectSection({ projects, onViewAll }) {
   </section>
 }
 
-function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, importing, notify }) {
+function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, importing, elapsedSeconds, notify }) {
   const inputRef = useRef(null)
   const [mode, setMode] = useState('file')
   const [dragging, setDragging] = useState(false)
@@ -199,7 +199,7 @@ function UploadPanel({ onFile, fileName, setFileName, url, setUrl, onUrlSubmit, 
         <div className="text-sm font-semibold text-slate-200">{fileName || 'Drag and drop your video here'}</div>
         <p className="mt-2 text-xs text-slate-500">{fileName ? 'Uploaded and ready to process' : 'or click to browse files'}</p>
         <div className="mt-4 flex flex-wrap justify-center gap-2"><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MP4</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MOV</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">WEBM</span><span className="rounded-md bg-white/[0.04] px-2 py-1 text-[9px] text-slate-500">MP3 / WAV</span></div>
-      </button> : <div className="flex min-h-[230px] flex-col justify-center rounded-2xl border border-white/[0.08] bg-black/10 p-5"><label className="mb-2 text-xs font-medium text-slate-300">Video URL</label><div className="flex flex-col gap-2 sm:flex-row"><input className="field" placeholder="Paste a YouTube link…" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') onUrlSubmit() }}/><Button onClick={onUrlSubmit} disabled={importing} className="shrink-0"><Link2 size={15}/> {importing ? 'Downloading…' : 'Use link'}</Button></div><p className="mt-3 text-[11px] leading-5 text-slate-500">Paste a public YouTube or Shorts link. The server downloads it with yt-dlp, then uses the same processing job as an upload.</p></div>}
+      </button> : <div className="flex min-h-[230px] flex-col justify-center rounded-2xl border border-white/[0.08] bg-black/10 p-5"><label className="mb-2 text-xs font-medium text-slate-300">Video URL</label><div className="flex flex-col gap-2 sm:flex-row"><input className="field" placeholder="Paste a YouTube link…" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') onUrlSubmit() }}/><Button onClick={onUrlSubmit} disabled={importing} className="shrink-0"><Link2 size={15}/> {importing ? `Downloading ${elapsedSeconds}s…` : 'Use link'}</Button></div><p className="mt-3 text-[11px] leading-5 text-slate-500">Paste a public YouTube or Shorts link. The server downloads it with yt-dlp, then uses the same processing job as an upload.</p></div>}
     </div>
     <div className="surface rounded-2xl p-5 sm:p-6"><div className="mb-4 flex items-center gap-2"><ShieldCheck size={17} className="text-emerald-300"/><h3 className="text-sm font-semibold text-white">Source details</h3></div><div className="space-y-4"><div><div className="mb-1.5 text-[11px] text-slate-500">Supported media</div><div className="text-xs text-slate-300">Video and audio files</div></div><div className="h-px bg-white/[0.06]"/><div><div className="mb-1.5 text-[11px] text-slate-500">Spoken languages</div><div className="flex flex-wrap gap-2"><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">English</span><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">اردو · Urdu</span><span className="rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300">हिन्दी · Hindi</span></div></div>    <div className="h-px bg-white/[0.06]"/><div className="rounded-xl border border-emerald-300/10 bg-emerald-300/[0.04] p-3"><div className="flex items-center gap-2 text-xs font-semibold text-emerald-200"><ShieldCheck size={14}/> Secure processing</div><p className="mt-1.5 text-[11px] leading-5 text-slate-500">Uploads are validated, size-limited, and automatically cleaned up after retention expires.</p></div></div></div>
   </div>
@@ -503,6 +503,7 @@ function App() {
   const [fileName, setFileName] = useState('')
   const [url, setUrl] = useState('')
   const [importing, setImporting] = useState(false)
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [activeJobId, setActiveJobId] = useState('')
   const [activeJobStatus, setActiveJobStatus] = useState('')
   const [activeJobDownloadUrl, setActiveJobDownloadUrl] = useState('')
@@ -664,6 +665,11 @@ function App() {
     }
     setFileName(value)
     setImporting(true)
+    setElapsedSeconds(0)
+    const startedAt = Date.now()
+    const elapsedTimer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
     notify('Downloading from YouTube…')
     try {
       const response = await fetch('/api/videos/from-url', {
@@ -673,19 +679,29 @@ function App() {
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.detail || 'Could not import that link.')
-      acceptSource(body, 'YouTube import', 'YouTube link')
+      let imported = body
+      for (let attempt = 0; attempt < 300 && ['importing', 'queued'].includes(imported.status); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        const statusResponse = await fetch(`/api/videos/${encodeURIComponent(body.id)}`)
+        imported = await statusResponse.json().catch(() => ({}))
+        if (!statusResponse.ok) throw new Error(imported.detail || 'Could not check the YouTube import.')
+        if (imported.status === 'failed') throw new Error(imported.error || 'YouTube import failed.')
+      }
+      if (imported.status === 'importing') throw new Error('YouTube import is still running. Please wait and retry the status check.')
+      acceptSource(imported, 'YouTube import', 'YouTube link')
       notify('Link imported. Choose processing options.')
     } catch (error) {
       clearSource()
       notify(error.message)
     } finally {
+      window.clearInterval(elapsedTimer)
       setImporting(false)
     }
   }
   const filteredNav = navItems.filter(n => n.label.toLowerCase().includes(search.toLowerCase()))
   const renderPage = () => {
     if (page === 'Dashboard') return <Dashboard setPage={go} projects={projects} notify={notify}/>
-    if (page === 'Upload Video') return <><SectionHeading eyebrow="START CREATING" title="Upload video or paste a link" description="Choose a source to begin your AI video workflow."/><UploadPanel onFile={handleFile} fileName={fileName} setFileName={setFileName} url={url} setUrl={setUrl} onUrlSubmit={handleUrl} importing={importing} notify={notify}/><div className="mt-5 flex justify-end"><Button onClick={() => go('Processing Options')}><Sparkles size={15}/> Continue to processing <ChevronRight size={15}/></Button></div></>
+    if (page === 'Upload Video') return <><SectionHeading eyebrow="START CREATING" title="Upload video or paste a link" description="Choose a source to begin your AI video workflow."/><UploadPanel onFile={handleFile} fileName={fileName} setFileName={setFileName} url={url} setUrl={setUrl} onUrlSubmit={handleUrl} importing={importing} elapsedSeconds={elapsedSeconds} notify={notify}/><div className="mt-5 flex justify-end"><Button onClick={() => go('Processing Options')}><Sparkles size={15}/> Continue to processing <ChevronRight size={15}/></Button></div></>
     if (page === 'Processing Options') return <><SectionHeading eyebrow="AI WORKFLOW" title="Processing options" description="Choose how you want to transform this video."/><ProcessingOptions setPage={go} notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} onStartProcessing={startProcessing}/></>
     if (page === 'Noise Remover') return <NoiseRemover notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} originalAudioUrl={activeAudioUrl} cleanedAudioUrl={activeCleanedAudioUrl} onStartProcessing={startProcessing}/>
     if (page === 'AI Shorts Generator') return <ShortsGenerator setPage={go} notify={notify} sourceName={fileName} jobId={activeJobId} jobStatus={activeJobStatus} downloadUrl={activeJobDownloadUrl} onStartProcessing={startProcessing}/>

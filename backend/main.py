@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
+import sys
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -200,20 +201,32 @@ def youtube_host(url: str) -> bool:
 
 def download_youtube(url: str, destination: Path) -> None:
     """Download one YouTube video to destination. Raises FileNotFoundError or RuntimeError."""
+    timeout = int(os.getenv("NERIX_YOUTUBE_TIMEOUT_SECONDS", "300"))
+    retries = int(os.getenv("NERIX_YOUTUBE_RETRIES", "2"))
     completed = subprocess.run(
         [
-            "yt-dlp",
-            "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--impersonate", "chrome",
+            "-f", "b[height<=360][ext=mp4]/bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
             "--merge-output-format", "mp4",
             "--no-playlist",
             "--no-warnings",
+            "--no-part",
+            "--socket-timeout", "30",
+            "--retries", str(retries),
+            "--fragment-retries", str(retries),
+            "--extractor-retries", str(retries),
+            "--concurrent-fragments", "4",
+            "--max-filesize", str(MAX_UPLOAD_BYTES),
             "-o", str(destination),
             url,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        timeout=300,
+        timeout=timeout,
     )
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "yt-dlp failed.").strip()
@@ -599,24 +612,49 @@ async def import_from_url(request: Request, body: UrlBody):
     job_dir = UPLOAD_DIR / job_id
     job_dir.mkdir(parents=True)
     destination = job_dir / "source.mp4"
-    try:
-        await asyncio.to_thread(download_youtube, url, destination)
-        metadata = await asyncio.to_thread(validate_media, destination)
-        assets = await asyncio.to_thread(prepare_media_assets, destination, job_dir, metadata)
-    except FileNotFoundError:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail="yt-dlp is not installed. Run: pip install yt-dlp")
-    except subprocess.TimeoutExpired:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=504, detail="The YouTube download took too long.")
-    except RuntimeError as exc:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=422, detail=f"Could not import that video. {exc}") from exc
-    except OSError as exc:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=f"Could not prepare the downloaded video: {exc}") from exc
 
-    return store_uploaded_job(job_id, destination, metadata, assets)
+    now = time.time()
+    with jobs_lock:
+        jobs[job_id] = {
+            "status": "importing",
+            "mode": None,
+            "source": None,
+            "output": None,
+            "error": None,
+            "language": "Auto detect",
+            "subtitle_language": "English",
+            "aspect_ratio": "9:16",
+            "metadata": None,
+            "transcription_status": "not_started",
+            "transcription_requested_language": None,
+            "transcription_language": None,
+            "transcription_error": None,
+            "transcript": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def import_in_background() -> None:
+        try:
+            download_youtube(url, destination)
+            metadata = validate_media(destination)
+            assets = prepare_media_assets(destination, job_dir, metadata)
+            store_uploaded_job(job_id, destination, metadata, assets)
+        except FileNotFoundError:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            update_job(job_id, status="failed", error="yt-dlp is not installed.", updated_at=time.time())
+        except subprocess.TimeoutExpired:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            update_job(job_id, status="failed", error="The YouTube download timed out.", updated_at=time.time())
+        except RuntimeError as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            update_job(job_id, status="failed", error=f"Could not import that video. {exc}", updated_at=time.time())
+        except OSError as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            update_job(job_id, status="failed", error=f"Could not prepare the downloaded video: {exc}", updated_at=time.time())
+
+    executor.submit(import_in_background)
+    return public_job(job_id)
 
 
 @app.get("/api/videos/{video_id}")
@@ -759,6 +797,11 @@ def download_job_audio(job_id: str):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/", include_in_schema=False)
+def backend_home():
+    return RedirectResponse(url="/docs")
 
 
 DIST_DIR = (Path(__file__).resolve().parent.parent / "dist").resolve()
